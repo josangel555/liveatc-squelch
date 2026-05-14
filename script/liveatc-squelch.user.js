@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LiveATC Noise Squelch
 // @namespace    https://github.com/josangel555/atc_squelch_tampermokey
-// @version      0.9.7
+// @version      0.9.8
 // @description  Mute the hiss between transmissions on LiveATC. Self-calibrates a noise floor from the running median, opens on instantaneous RMS, closes on a peak-hold envelope (fast attack, slow release) so brief pauses inside speech don't chop the audio.
 // @author       Jos
 // @license      MIT
@@ -382,17 +382,24 @@
     const { analyser, timeBuf, gate, ctx, hist } = state;
     const sortBuf = new Float32Array(HIST_CAP);
     const sample = () => {
-      // If the AC is suspended, currentTime is frozen and getFloatTimeDomainData
-      // returns the last buffer — looping that would pollute the floor history
-      // with stale RMS. Skip the whole frame.
-      if (ctx.state !== 'running') return;
       const now = ctx.currentTime;
+      const ctxRunning = ctx.state === 'running';
       // Clamp dt: ctx.currentTime freezes while suspended, then resumes; a
       // huge dt would collapse the envelope and slam the gate shut mid-talk.
       let dt = state.lastFrameTime ? now - state.lastFrameTime : 1 / 60;
       state.lastFrameTime = now;
-      if (!(dt > 0)) { return; }
       if (dt > 0.2) dt = 1 / 60;
+      // When the AC is suspended (autoplay-blocked, between transmissions),
+      // currentTime is frozen and the analyser returns the same buffer over
+      // and over. We don't want to pollute the floor median or run gate logic
+      // on frozen data — but we DO still want the panel to update so the user
+      // sees the spectrum, level mark, and status pill (regression in v0.9.7
+      // when this short-circuited the whole frame including panel.update()).
+      if (!ctxRunning || !(dt > 0)) {
+        dbg.framesProcessed++;
+        if (window.__atcSquelchPanel) window.__atcSquelchPanel.update(state);
+        return;
+      }
 
       analyser.getFloatTimeDomainData(timeBuf);
       let s = 0;
