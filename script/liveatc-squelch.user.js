@@ -41,8 +41,34 @@
     showSpectrumWhenMuted: true,
   });
 
-  const settings = Object.assign({}, DEFAULTS, safeParse(localStorage.getItem(LS_KEY)));
+  // Numeric ranges for stored settings — clamp on load so a hostile/legacy
+  // localStorage payload can't put the gate in a stuck state (huge holdMs,
+  // negative volume, etc).
+  const RANGES = {
+    openOffsetDb:       [-12, 24],
+    closeOffsetDb:      [-12, 24],
+    holdMs:             [0,   60000],
+    attackMs:           [0,   2000],
+    releaseMs:          [0,   2000],
+    envReleaseDbPerSec: [0.1, 200],
+  };
   function safeParse(s) { try { return JSON.parse(s) || {}; } catch (_) { return {}; } }
+  function loadSettings() {
+    const raw = safeParse(localStorage.getItem(LS_KEY));
+    const out = Object.assign({}, DEFAULTS);
+    // Only copy keys present in DEFAULTS — drop unknown keys from older versions.
+    for (const k of Object.keys(DEFAULTS)) {
+      if (!(k in raw)) continue;
+      const v = raw[k];
+      if (typeof DEFAULTS[k] === 'boolean') { out[k] = !!v; continue; }
+      if (typeof DEFAULTS[k] === 'number' && typeof v === 'number' && isFinite(v)) {
+        const r = RANGES[k];
+        out[k] = r ? Math.max(r[0], Math.min(r[1], v)) : v;
+      }
+    }
+    return out;
+  }
+  const settings = loadSettings();
   function save() { try { localStorage.setItem(LS_KEY, JSON.stringify(settings)); } catch (_) {} }
 
   // Coexist with LiveATC's own peak meter by patching createMediaElementSource.
@@ -496,10 +522,13 @@
         #atc-squelch-panel .mark.level{background:#3af;width:2px;margin-left:-1px;z-index:2;box-shadow:0 0 3px #3af}
         #atc-squelch-panel .row{display:flex;gap:6px;align-items:center;justify-content:space-between;font-size:11px}
         #atc-squelch-panel button{background:#333;color:#eee;border:1px solid #555;
-          border-radius:4px;padding:2px 8px;cursor:pointer;font-size:11px}
+          border-radius:4px;padding:2px 8px;cursor:pointer;font-size:11px;min-height:22px}
         #atc-squelch-panel button.on{background:#2a6}
         #atc-squelch-panel button:hover{background:#444}
         #atc-squelch-panel button.on:hover{background:#3a7}
+        #atc-squelch-panel button:focus-visible,
+        #atc-squelch-panel input[type=range]:focus-visible,
+        #atc-squelch-panel summary:focus-visible{outline:2px solid #9fdcff;outline-offset:2px}
         #atc-squelch-panel .num{min-width:48px;text-align:right;font-variant-numeric:tabular-nums;font-size:11px}
         #atc-squelch-panel .gate{font-weight:600}
         #atc-squelch-panel .gate.open{color:#3f9}
@@ -521,14 +550,14 @@
         #atc-squelch-panel.minimized .footer{display:flex;justify-content:flex-end;margin-top:4px;gap:6px}
         #atc-squelch-panel.minimized .footer #atc-sq-reset{display:none}
       </style>
-      <h3><span>ATC Squelch</span><button id="atc-sq-toggle"></button></h3>
-      <div class="status" id="atc-sq-status">—</div>
+      <h3><span>ATC Squelch</span><button id="atc-sq-toggle" aria-label="Toggle squelch enabled"></button></h3>
+      <div class="status" id="atc-sq-status" role="status" aria-live="polite">waiting for audio — press LiveATC's play button</div>
       <div class="lbl spec-row">
         <span>Spectrum (bars=live, line=noise floor when muted)</span>
-        <button id="atc-sq-spec-toggle" title="Show spectrum bars during muted periods"></button>
+        <button id="atc-sq-spec-toggle" aria-label="Show spectrum bars during muted periods" title="Show spectrum bars during muted periods"></button>
       </div>
-      <canvas id="atc-sq-spec" width="280" height="80"></canvas>
-      <div class="meter">
+      <canvas id="atc-sq-spec" width="280" height="80" aria-label="Frequency spectrum"></canvas>
+      <div class="meter" aria-label="Level meter with floor, close, open and current thresholds">
         <div class="bar" id="atc-sq-bar"></div>
         <div class="mark floor" id="atc-sq-mfloor"></div>
         <div class="mark close" id="atc-sq-mclose"></div>
@@ -541,28 +570,28 @@
       </div>
 
       <label title="Lower = catches quieter speech (and more noise spikes); higher = only loud speech opens the gate">
-        Sensitivity <input type="range" id="atc-sq-sens" min="0" max="12" step="0.5"><span class="num" id="atc-sq-sensv"></span>
+        Sensitivity <input type="range" id="atc-sq-sens" min="0" max="12" step="0.5" aria-label="Sensitivity (dB above noise floor required to open the gate)"><span class="num" id="atc-sq-sensv"></span>
       </label>
       <label title="How long to keep the gate open after the speaker stops. Higher = less chopping during normal pauses, but more trailing hiss after a transmission ends.">
-        Tail (ms) <input type="range" id="atc-sq-tail" min="100" max="2000" step="50"><span class="num" id="atc-sq-tailv"></span>
+        Tail (ms) <input type="range" id="atc-sq-tail" min="100" max="2000" step="50" aria-label="Tail in milliseconds — how long to hold the gate open after speech ends"><span class="num" id="atc-sq-tailv"></span>
       </label>
 
       <details id="atc-sq-adv">
         <summary class="lbl">Advanced</summary>
         <label title="How much below noise the envelope must drop before the close timer starts.">
-          Close margin <input type="range" id="atc-sq-close" min="-4" max="10" step="0.5"><span class="num" id="atc-sq-closev"></span>
+          Close margin <input type="range" id="atc-sq-close" min="-4" max="10" step="0.5" aria-label="Close margin in dB above noise floor"><span class="num" id="atc-sq-closev"></span>
         </label>
         <label title="Fade-out duration when the gate closes.">
-          Release (ms) <input type="range" id="atc-sq-rel" min="10" max="500" step="10"><span class="num" id="atc-sq-relv"></span>
+          Release (ms) <input type="range" id="atc-sq-rel" min="10" max="500" step="10" aria-label="Release fade-out duration in milliseconds"><span class="num" id="atc-sq-relv"></span>
         </label>
         <label title="Envelope-follower release rate. Lower = gate rides through longer pauses, longer tail.">
-          Env decay (dB/s) <input type="range" id="atc-sq-env" min="5" max="60" step="1"><span class="num" id="atc-sq-envv"></span>
+          Env decay (dB/s) <input type="range" id="atc-sq-env" min="5" max="60" step="1" aria-label="Envelope decay rate in dB per second"><span class="num" id="atc-sq-envv"></span>
         </label>
       </details>
 
       <div class="footer">
-        <button id="atc-sq-reset" title="Restore default tuning">Reset defaults</button>
-        <button id="atc-sq-min"   title="Collapse to a status-only strip"></button>
+        <button id="atc-sq-reset" title="Restore default tuning" aria-label="Reset tuning to defaults">Reset defaults</button>
+        <button id="atc-sq-min"   title="Collapse to a status-only strip" aria-label="Minimize panel"></button>
       </div>
     `;
     document.body.appendChild(panel);
