@@ -105,4 +105,4 @@ node sim/plot_trace.mjs sim/runs/tighter.tsv 120
 
 ## License
 
-[MIT](LICENSE). Bug reports: [issues](https://github.com/josangel555/atc_squelch_tampermokey/issues).
+[MIT](LICENSE). Bug reports: [issues](https://github.com/josangel555/liveatc-squelch/issues).
