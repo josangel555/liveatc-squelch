@@ -38,7 +38,13 @@ const dec = spawn(FFMPEG, [
 ], { stdio: ['ignore', 'pipe', 'inherit'] });
 const bufs = []; let total = 0;
 dec.stdout.on('data', b => { bufs.push(b); total += b.length; });
-await new Promise((res, rej) => dec.on('close', c => c === 0 ? res() : rej(new Error('ffmpeg ' + c))));
+await new Promise((res, rej) => {
+  dec.on('close', c => c === 0 ? res() : rej(new Error('ffmpeg ' + c)));
+  dec.on('error', err => rej(new Error(
+    err.code === 'ENOENT'
+      ? `ffmpeg not found (looked for "${FFMPEG}"). Install or set FFMPEG=<path>.`
+      : 'ffmpeg spawn error: ' + err.message)));
+});
 const buf = Buffer.concat(bufs, total);
 if (buf.length % 4 !== 0) console.error(`[spec] WARNING: PCM length ${buf.length} not multiple of 4`);
 const pcm = new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.length / 4));

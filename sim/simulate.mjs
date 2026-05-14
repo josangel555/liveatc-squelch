@@ -68,6 +68,10 @@ let pcmBytes = 0;
 decode.stdout.on('data', (b) => { pcmChunks.push(b); pcmBytes += b.length; });
 const decodeDone = new Promise((resolve, reject) => {
   decode.on('close', (code) => code === 0 ? resolve() : reject(new Error('ffmpeg exit ' + code)));
+  decode.on('error', (err) => reject(new Error(
+    err.code === 'ENOENT'
+      ? `ffmpeg not found (looked for "${FFMPEG}"). Install it or set FFMPEG=<path>.`
+      : 'ffmpeg spawn error: ' + err.message)));
 });
 await decodeDone;
 const pcmBuf = Buffer.concat(pcmChunks, pcmBytes);
@@ -160,15 +164,20 @@ for (let f = 0; f < totalFrames; f++) {
     const sorted = state.hist.slice().sort((a, b) => a - b);
     state.floorDb = sorted[Math.floor(sorted.length * FLOOR_PERCENTILE)];
   }
-  if (state.floorDb < -35) state.floorDb = -35;
+  // Upper clamp only — hist holds values >-30 by construction, so the lower
+  // clamp is unreachable. Matches the userscript (don't drift).
   if (state.floorDb >  -5) state.floorDb =  -5;
 
   const openTh  = state.floorDb + settings.openOffsetDb;
   const closeTh = state.floorDb + settings.closeOffsetDb;
+  const calibrated = state.hist.length >= 60;
 
   // Gate logic
   if (!state.gateOpen) {
-    if (rmsDb >= openTh) {
+    // Don't open until floor estimate has converged: with default floor=-20
+    // and openOffset=3, real noise around -15 dB would punch through during
+    // the first second otherwise.
+    if (calibrated && rmsDb >= openTh) {
       state.gateOpen = true;
       state.lastEnvAboveAt = t;
       startRamp(1, settings.attackMs, t);

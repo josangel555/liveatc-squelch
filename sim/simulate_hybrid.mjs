@@ -41,7 +41,13 @@ const stride = Math.round(SR / FPS);
 const dec = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-i', inputPath, '-ac', '1', '-ar', String(SR), '-f', 'f32le', '-c:a', 'pcm_f32le', '-'], { stdio: ['ignore', 'pipe', 'inherit'] });
 const bufs = []; let total = 0;
 dec.stdout.on('data', b => { bufs.push(b); total += b.length; });
-await new Promise((res, rej) => dec.on('close', c => c === 0 ? res() : rej(new Error('ffmpeg ' + c))));
+await new Promise((res, rej) => {
+  dec.on('close', c => c === 0 ? res() : rej(new Error('ffmpeg ' + c)));
+  dec.on('error', err => rej(new Error(
+    err.code === 'ENOENT'
+      ? `ffmpeg not found (looked for "${FFMPEG}"). Install or set FFMPEG=<path>.`
+      : 'ffmpeg spawn error: ' + err.message)));
+});
 const buf = Buffer.concat(bufs, total);
 if (buf.length % 4 !== 0) console.error(`[hybrid] WARNING: PCM length ${buf.length} not multiple of 4`);
 const pcm = new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.length / 4));
@@ -144,8 +150,9 @@ for (let f = 0; f < totalFrames; f++) {
     const sorted = state.hist.slice().sort((a,b) => a - b);
     state.floorDb = sorted[Math.floor(sorted.length * 0.5)];
   }
-  if (state.floorDb < -35) state.floorDb = -35;
+  // Upper clamp only — see simulate.mjs.
   if (state.floorDb > -5) state.floorDb = -5;
+  const calibrated = state.hist.length >= 60;
 
   // Voice-band floor (EMA when level says we're in noise)
   if (!state.voiceFloorInit) { state.voiceFloorDb = voiceDb; state.voiceFloorInit = true; }
@@ -160,7 +167,7 @@ for (let f = 0; f < totalFrames; f++) {
   // Hybrid OPEN test
   const levelOpens = rmsDb >= openTh;
   const specOpens = settings.useSpectral <= 0 || voiceExcess >= settings.useSpectral;
-  const wantsOpen = levelOpens && specOpens;
+  const wantsOpen = calibrated && levelOpens && specOpens;
 
   if (!state.gateOpen) {
     if (wantsOpen) {
