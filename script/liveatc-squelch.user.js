@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LiveATC Noise Squelch
 // @namespace    https://github.com/local/liveatc-squelch
-// @version      0.9.4
+// @version      0.9.5
 // @description  Mute the hiss between transmissions on LiveATC. Self-calibrates a noise floor from the running median, opens on instantaneous RMS, closes on a peak-hold envelope (fast attack, slow release) so brief pauses inside speech don't chop the audio.
 // @match        https://www.liveatc.net/hlisten.php*
 // @match        https://*.liveatc.net/hlisten.php*
@@ -32,7 +32,7 @@
     envReleaseDbPerSec: 15,      // slow envelope release: takes ~1 s to drop 15 dB
     showPanel: true,
     minimized: false,
-    showSpectrumWhenMuted: false,
+    showSpectrumWhenMuted: true,
   });
 
   const settings = Object.assign({}, DEFAULTS, safeParse(localStorage.getItem(LS_KEY)));
@@ -177,6 +177,13 @@
     orig.addEventListener('ended', () => clone.pause());
     if (!orig.paused) sync();
 
+    // Graceful failure: if the clone can't load (most often CORS — the feed's
+    // server doesn't send Access-Control-Allow-Origin for our anonymous
+    // request), restore the original's volume so the user at least gets
+    // ungated audio instead of just our 5% leak. The gate won't work on this
+    // tab but audio is still audible.
+    let cloneFailed = false;
+
     // Leak a small amount through site's path (~-26 dB) so their analyser /
     // peak meter still shows activity. Audible echo is faint and trails our
     // gated clone by the clone's buffer lag. Set to 0 to fully silence.
@@ -184,9 +191,23 @@
     orig.volume = ORIG_LEAK;
     // If site code resets volume, slam it back each frame.
     const volWatch = setInterval(() => {
-      if (orig.volume !== ORIG_LEAK) orig.volume = ORIG_LEAK;
+      if (orig.volume !== ORIG_LEAK && !cloneFailed) orig.volume = ORIG_LEAK;
     }, 250);
     liveIntervals.add(volWatch);
+
+    const giveUp = (why) => {
+      if (cloneFailed) return;
+      cloneFailed = true;
+      console.warn('[atc-squelch] clone fallback failed (' + why + '); restoring original volume.');
+      orig.volume = 1;
+      try { clone.pause(); clone.remove(); } catch (_) {}
+      dbg.cloneAborted = (dbg.cloneAborted || 0) + 1;
+    };
+    clone.addEventListener('error', () => giveUp('clone error ' + (clone.error?.code || '?')));
+    // If clone hasn't started producing data within 8 s, treat it as failed.
+    setTimeout(() => {
+      if (!clone.paused && clone.currentTime === 0) giveUp('clone stalled');
+    }, 8000);
 
     const src = ownCtx.createMediaElementSource(clone);
     installGate(src);
@@ -629,7 +650,9 @@
         mOpen.style.left  = dbToPct(state.lastOpenTh ?? (state.floorDb + settings.openOffsetDb)) + '%';
         mClose.style.left = dbToPct(state.lastCloseTh ?? (state.floorDb + settings.closeOffsetDb)) + '%';
         mLevel.style.left = dbToPct(db) + '%';
-        rms.textContent = isFinite(db) ? `${db.toFixed(1)} dB` : '-∞ dB';
+        // -120 dB is our zero-signal floor (silence). Display as -∞ rather
+        // than the bare number so it doesn't look like a real reading.
+        rms.textContent = (!isFinite(db) || db <= -100) ? '-∞ dB' : `${db.toFixed(1)} dB`;
         fl.textContent  = `floor ${state.floorDb.toFixed(1)}`;
 
         // Live status line
