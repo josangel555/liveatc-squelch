@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LiveATC Noise Squelch
 // @namespace    https://github.com/josangel555/liveatc-squelch
-// @version      0.9.8
+// @version      0.9.9
 // @description  Mute the hiss between transmissions on LiveATC. Self-calibrates a noise floor from the running median, opens on instantaneous RMS, closes on a peak-hold envelope (fast attack, slow release) so brief pauses inside speech don't chop the audio.
 // @author       Jos
 // @license      MIT
@@ -213,16 +213,28 @@
     clone.style.display = 'none';
     document.body.appendChild(clone);
 
-    // Mirror playback state.
+    // Mirror playback state. We register these so we can detach them on
+    // giveUp() — otherwise a later orig.play() event would try clone.play()
+    // on a removed element.
     const sync = () => {
-      if (!orig.paused) clone.play().catch(err => {
-        console.warn('[atc-squelch] clone play failed (CORS?)', err);
-      });
-      else clone.pause();
+      if (cloneFailed) return;
+      if (!orig.paused) {
+        clone.play().catch(err => {
+          // AbortError fires when play() is interrupted by an immediate
+          // pause() — normal during LiveATC's init play/pause flicker.
+          // Not a real failure; don't log or give up.
+          if (err.name !== 'AbortError') {
+            console.warn('[atc-squelch] clone play rejected:', err.name, err.message);
+          }
+        });
+      } else {
+        clone.pause();
+      }
     };
+    const onEnded = () => { if (!cloneFailed) clone.pause(); };
     addOwnedListener(orig, 'play',  sync);
     addOwnedListener(orig, 'pause', sync);
-    addOwnedListener(orig, 'ended', () => clone.pause());
+    addOwnedListener(orig, 'ended', onEnded);
     if (!orig.paused) sync();
 
     let cloneFailed = false;
@@ -262,17 +274,23 @@
       if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
       console.warn('[atc-squelch] clone fallback failed (' + why + '); restoring original volume.');
       orig.volume = userVolume;
+      // Detach the listeners we placed on the ORIGINAL element so subsequent
+      // play/pause events don't try to drive the now-removed clone.
+      try { orig.removeEventListener('play',  sync); } catch (_) {}
+      try { orig.removeEventListener('pause', sync); } catch (_) {}
+      try { orig.removeEventListener('ended', onEnded); } catch (_) {}
       try { clone.pause(); clone.remove(); } catch (_) {}
       dbg.cloneAborted = (dbg.cloneAborted || 0) + 1;
     };
-    addOwnedListener(clone, 'error', () => giveUp('clone error ' + (clone.error?.code || '?')));
-    // Mid-stream stall: server cut us off after some playback. Watch for it.
-    addOwnedListener(clone, 'stalled', () => giveUp('clone mid-stream stalled'));
-    // Cancel the 8s wait once we know the clone is actually playing.
+    // Only treat genuine media errors as fatal. The `stalled` event fires
+    // during normal startup buffering — using it as a give-up trigger
+    // (as v0.9.5–0.9.8 did) caused false failures on LiveATC where the
+    // browser briefly stalls during the play/pause flicker. The 8 s
+    // "never started" timer below is the real safety net for CORS rejection.
+    addOwnedListener(clone, 'error', () => giveUp('clone load error ' + (clone.error?.code || '?')));
     addOwnedListener(clone, 'playing', () => { if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; } });
-    // If clone hasn't started producing data within 8 s, treat it as failed.
     stallTimer = setTimeout(() => {
-      if (!cloneFailed && !clone.paused && clone.currentTime === 0) giveUp('clone never started');
+      if (!cloneFailed && !clone.paused && clone.currentTime === 0) giveUp('clone never started (CORS rejection?)');
     }, 8000);
 
     const src = ownCtx.createMediaElementSource(clone);
