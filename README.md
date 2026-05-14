@@ -3,11 +3,13 @@
 A Tampermonkey userscript that mutes the hiss between transmissions on LiveATC,
 plus offline tooling for replaying captured streams through the gate logic.
 
+![Panel](screenshots/panel.png)
+
 ## Userscript
 
 `script/liveatc-squelch.user.js` — load via Tampermonkey on LiveATC listen pages.
-Matches `https://*.liveatc.net/*`. Floating panel bottom-right with two main
-controls (Sensitivity, Tail) and an Advanced section.
+Matches `https://*.liveatc.net/hlisten.php*`. Floating panel bottom-right with two
+main controls (Sensitivity, Tail) and an Advanced section.
 
 How it works:
 1. Patches `AudioContext.prototype.createMediaElementSource` so it can coexist
