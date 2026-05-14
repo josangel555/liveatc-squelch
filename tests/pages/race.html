@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>race</title></head>
+<body style="background:#1a1a1a;color:#eee;font:14px sans-serif">
+<h2>race-lost path</h2>
+<p>Inline script grabs the audio's MediaElementSource BEFORE the userscript
+runs, simulating LiveATC winning the race.</p>
+<audio id="player" src="/atc_90s.wav" crossorigin="anonymous"></audio>
+<script>
+  const ac = new AudioContext();
+  const audio = document.getElementById('player');
+  const src = ac.createMediaElementSource(audio);
+  // Site usually also does its own analyser fan-out for a peak meter:
+  const an = ac.createAnalyser();
+  src.connect(an);
+  src.connect(ac.destination);
+  audio.play().catch(() => {});
+</script>
+</body></html>
