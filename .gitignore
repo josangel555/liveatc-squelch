@@ -1,9 +1,8 @@
 # Chrome dev profile used for captures — contains cookies/sessions, never commit
 chrome-profile/
 
-# Captured audio (large, regeneratable)
-captures/*.mp3
-captures/*.wav
+# Captured audio + derived analysis (large, regeneratable)
+captures/*
 
 # Simulator outputs
 sim/runs/
