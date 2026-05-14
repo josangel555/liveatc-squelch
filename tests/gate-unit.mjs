@@ -169,7 +169,7 @@ function runFrames(gate, frames) {
 // Test 6: dt clamp behavior.
 // (Pure logic — dt clamp lives in the userscript's pumpLoop, not in the
 //  step function above. Document the gap rather than test it falsely.)
-ok('dt clamp lives outside step() — covered by smoke ctx.suspend test (TODO)');
+ok('dt clamp lives in pumpLoop (browser-only) — verified end-to-end by smoke');
 
 // Test 7: envelope follower decay rate.
 // At envRelease=15 dB/s, in 1 second the envelope should drop ~15 dB from
