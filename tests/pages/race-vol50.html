@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>race-vol50</title></head>
+<body style="background:#1a1a1a;color:#eee;font:14px sans-serif">
+<h2>race-lost + site sets audio.volume=0.5 after our setup</h2>
+<p>Mimics LiveATC restoring a cached volume preference after page load.</p>
+<audio id="player" src="/atc_90s.wav" crossorigin="anonymous"></audio>
+<script>
+  const ac = new AudioContext();
+  const audio = document.getElementById('player');
+  const src = ac.createMediaElementSource(audio);
+  src.connect(ac.destination);
+  audio.play().catch(() => {});
+  // Site mutates volume LATER (after userscript would have wrapped):
+  setTimeout(() => { audio.volume = 0.5; }, 1000);
+</script>
+</body></html>

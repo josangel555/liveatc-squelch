@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>race-muted</title></head>
+<body style="background:#1a1a1a;color:#eee;font:14px sans-serif">
+<h2>race-lost + site mutes audio</h2>
+<p>Simulates LiveATC starting with audio.muted=true (e.g. until user clicks
+Listen). Userscript must keep the analyser alive regardless.</p>
+<audio id="player" src="/atc_90s.wav" crossorigin="anonymous"></audio>
+<script>
+  const ac = new AudioContext();
+  const audio = document.getElementById('player');
+  audio.muted = true;  // <-- the wrinkle
+  const src = ac.createMediaElementSource(audio);
+  src.connect(ac.destination);
+  audio.play().catch(() => {});
+  // Mimic "user clicks Listen" → unmute after a tick.
+  setTimeout(() => { audio.muted = false; }, 100);
+</script>
+</body></html>

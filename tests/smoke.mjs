@@ -218,6 +218,16 @@ async function runScenario({ pageUrl, injectMode, label }) {
     injectMode: 'after-site',
     label: 'race-lost',
   });
+  await runScenario({
+    pageUrl: 'http://127.0.0.1:' + PORT_HTTP + '/race-muted.html',
+    injectMode: 'after-site',
+    label: 'race-lost+muted-on-init',
+  });
+  await runScenario({
+    pageUrl: 'http://127.0.0.1:' + PORT_HTTP + '/race-vol50.html',
+    injectMode: 'after-site',
+    label: 'race-lost+vol50-post-init',
+  });
 
   console.log(`\n# ${testsPassed}/${testsRun} passed`);
   if (failures.length) {
