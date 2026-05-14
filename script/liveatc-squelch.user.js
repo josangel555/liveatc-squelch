@@ -1,10 +1,16 @@
 // ==UserScript==
 // @name         LiveATC Noise Squelch
-// @namespace    https://github.com/local/liveatc-squelch
+// @namespace    https://github.com/josangel555/atc_squelch_tampermokey
 // @version      0.9.7
 // @description  Mute the hiss between transmissions on LiveATC. Self-calibrates a noise floor from the running median, opens on instantaneous RMS, closes on a peak-hold envelope (fast attack, slow release) so brief pauses inside speech don't chop the audio.
+// @author       Jos
+// @license      MIT
 // @match        https://www.liveatc.net/hlisten.php*
 // @match        https://*.liveatc.net/hlisten.php*
+// @homepageURL  https://github.com/josangel555/atc_squelch_tampermokey
+// @supportURL   https://github.com/josangel555/atc_squelch_tampermokey/issues
+// @updateURL    https://raw.githubusercontent.com/josangel555/atc_squelch_tampermokey/main/script/liveatc-squelch.user.js
+// @downloadURL  https://raw.githubusercontent.com/josangel555/atc_squelch_tampermokey/main/script/liveatc-squelch.user.js
 // @run-at       document-start
 // @grant        none
 // ==/UserScript==

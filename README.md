@@ -3,13 +3,19 @@
 A Tampermonkey userscript that mutes the hiss between transmissions on LiveATC,
 plus offline tooling for replaying captured streams through the gate logic.
 
-![Panel](screenshots/panel.png)
+![Squelch control panel overlaid on a LiveATC listen page](screenshots/panel.png)
+
+## Install
+
+1. Install [Tampermonkey](https://www.tampermonkey.net/) (Chrome / Edge / Firefox / Safari).
+2. Open [`script/liveatc-squelch.user.js`](script/liveatc-squelch.user.js) and click **Raw** — Tampermonkey will prompt to install.
+3. Open any LiveATC feed page (e.g. `https://www.liveatc.net/hlisten.php?mount=cyyz1_twr_south&icao=cyyz`) and click Listen. A panel appears bottom-right.
 
 ## Userscript
 
-`script/liveatc-squelch.user.js` — load via Tampermonkey on LiveATC listen pages.
-Matches `https://*.liveatc.net/hlisten.php*`. Floating panel bottom-right with two
-main controls (Sensitivity, Tail) and an Advanced section.
+`script/liveatc-squelch.user.js` — Tampermonkey loads this on LiveATC's feed pages
+(URLs matching `https://*.liveatc.net/hlisten.php*`). Floating panel bottom-right
+with two main controls (Sensitivity, Tail) and an Advanced section.
 
 How it works:
 1. Patches `AudioContext.prototype.createMediaElementSource` so it can coexist
@@ -96,3 +102,7 @@ node sim/simulate.mjs captures/cytz4_20min.mp3 sim/runs/tighter \
 node sim/plot_trace.mjs sim/runs/baseline.tsv 120
 node sim/plot_trace.mjs sim/runs/tighter.tsv 120
 ```
+
+## License
+
+[MIT](LICENSE). Bug reports: [issues](https://github.com/josangel555/atc_squelch_tampermokey/issues).

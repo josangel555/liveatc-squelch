@@ -20,9 +20,13 @@
 import { spawn } from 'node:child_process';
 import { readFileSync, mkdirSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
 
-const REPO = '/Users/jos/Documents/workspaces/scripts/atc/atc_squelch_tampermokey';
-const USERSCRIPT = REPO + '/script/liveatc-squelch.user.js';
+// Resolve repo root relative to this file so the tests work on any clone.
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO = resolve(HERE, '..');
+const USERSCRIPT = resolve(REPO, 'script/liveatc-squelch.user.js');
 const PORT_HTTP = 8767;
 const PORT_CDP = 9568;
 const PROFILE = '/tmp/atc-smoke-profile';
@@ -63,7 +67,7 @@ async function startChrome() {
 }
 
 async function startHttp() {
-  httpProc = spawn('python3', [REPO + '/tests/serve.py', String(PORT_HTTP), REPO + '/tests/pages'], { stdio: 'ignore' });
+  httpProc = spawn('python3', [resolve(REPO, 'tests/serve.py'), String(PORT_HTTP), resolve(REPO, 'tests/pages')], { stdio: 'ignore' });
   for (let i = 0; i < 10; i++) {
     await sleep(200);
     try {
