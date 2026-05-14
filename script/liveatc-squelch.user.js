@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LiveATC Noise Squelch
 // @namespace    https://github.com/local/liveatc-squelch
-// @version      0.9.5
+// @version      0.9.6
 // @description  Mute the hiss between transmissions on LiveATC. Self-calibrates a noise floor from the running median, opens on instantaneous RMS, closes on a peak-hold envelope (fast attack, slow release) so brief pauses inside speech don't chop the audio.
 // @match        https://www.liveatc.net/hlisten.php*
 // @match        https://*.liveatc.net/hlisten.php*
@@ -177,29 +177,44 @@
     orig.addEventListener('ended', () => clone.pause());
     if (!orig.paused) sync();
 
-    // Graceful failure: if the clone can't load (most often CORS — the feed's
-    // server doesn't send Access-Control-Allow-Origin for our anonymous
-    // request), restore the original's volume so the user at least gets
-    // ungated audio instead of just our 5% leak. The gate won't work on this
-    // tab but audio is still audible.
     let cloneFailed = false;
 
-    // Leak a small amount through site's path (~-26 dB) so their analyser /
-    // peak meter still shows activity. Audible echo is faint and trails our
-    // gated clone by the clone's buffer lag. Set to 0 to fully silence.
+    // Sync model: we treat the ORIGINAL element's volume/muted as the user's
+    // intended audio level (LiveATC's slider and mute button write here).
+    // The clone plays at that level; the original is held at a small leak
+    // multiple (ORIG_LEAK * userVolume) so LiveATC's own peak meter still
+    // shows activity. When the user/site changes orig.volume or orig.muted,
+    // we proportionally update the clone — making LiveATC's controls work.
     const ORIG_LEAK = 0.05;
-    orig.volume = ORIG_LEAK;
-    // If site code resets volume, slam it back each frame.
-    const volWatch = setInterval(() => {
-      if (orig.volume !== ORIG_LEAK && !cloneFailed) orig.volume = ORIG_LEAK;
-    }, 250);
-    liveIntervals.add(volWatch);
+    let userVolume = (orig.volume > 0) ? orig.volume : 1;
+    let syncing = false; // re-entry guard for volumechange events we trigger ourselves
+    const applyLeak = () => {
+      syncing = true;
+      orig.volume = ORIG_LEAK * userVolume;
+      syncing = false;
+    };
+    clone.volume = userVolume;
+    clone.muted = orig.muted;
+    applyLeak();
+
+    orig.addEventListener('volumechange', () => {
+      if (cloneFailed || syncing) return;
+      // If volume looks like the user just changed it (i.e. not the value we
+      // last forced), interpret as new user intent and rescale.
+      const expected = ORIG_LEAK * userVolume;
+      if (Math.abs(orig.volume - expected) > 0.001) {
+        userVolume = orig.volume;
+        clone.volume = userVolume;
+        applyLeak();
+      }
+      clone.muted = orig.muted;
+    });
 
     const giveUp = (why) => {
       if (cloneFailed) return;
       cloneFailed = true;
       console.warn('[atc-squelch] clone fallback failed (' + why + '); restoring original volume.');
-      orig.volume = 1;
+      orig.volume = userVolume; // restore whatever the user had wanted
       try { clone.pause(); clone.remove(); } catch (_) {}
       dbg.cloneAborted = (dbg.cloneAborted || 0) + 1;
     };
