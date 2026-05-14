@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>race-cors-blocked</title></head>
+<body style="background:#1a1a1a;color:#eee;font:14px sans-serif">
+<h2>race-lost + clone CORS rejection</h2>
+<p>The original audio loads without CORS headers (no `crossorigin` attribute),
+so the page's own Web Audio works. Our clone request will use
+`crossOrigin="anonymous"` and get rejected because the /no-cors/ path is served
+without Access-Control-Allow-Origin. Expect giveUp() to fire.</p>
+<!-- No crossorigin attribute on original — page can play it; site Web Audio
+     will see CORS-tainted (silent) samples, but it plays through speakers. -->
+<audio id="player" src="/no-cors/atc_90s.wav"></audio>
+<script>
+  const ac = new AudioContext();
+  const audio = document.getElementById('player');
+  const src = ac.createMediaElementSource(audio);
+  src.connect(ac.destination);
+  audio.play().catch(() => {});
+</script>
+</body></html>

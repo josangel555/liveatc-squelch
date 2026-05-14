@@ -55,15 +55,16 @@ async function startChrome() {
     '--window-size=1400,900',
     'about:blank',
   ], { stdio: ['ignore', 'pipe', 'pipe'], detached: false });
-  // Poll for CDP ready
-  for (let i = 0; i < 20; i++) {
+  // Poll for CDP ready — Chrome on macOS can be slow to bind especially when
+  // another instance was just killed; give it a generous window.
+  for (let i = 0; i < 60; i++) {
     await sleep(500);
     try {
       const r = await fetch('http://127.0.0.1:' + PORT_CDP + '/json/version');
       if (r.ok) return;
     } catch (_) {}
   }
-  throw new Error('Chrome did not open CDP within 10s');
+  throw new Error('Chrome did not open CDP within 30s');
 }
 
 async function startHttp() {
@@ -118,7 +119,7 @@ async function evalOn(ctx, expr) {
 }
 
 // ---------- scenarios ----------
-async function runScenario({ pageUrl, injectMode, label }) {
+async function runScenario({ pageUrl, injectMode, label, expect = 'gate-active' }) {
   console.log(`\n# scenario: ${label}`);
   const ctx = await openPage(pageUrl);
 
@@ -143,8 +144,9 @@ async function runScenario({ pageUrl, injectMode, label }) {
   }
 
   // Let the gate run for a while so RMS / floor / transitions accumulate.
-  // Sample 1 has ~8s of mixed speech and silence at the start.
-  await sleep(6000);
+  // Sample has ~8s of mixed speech and silence at the start. The cors-fail
+  // scenario needs to wait past the 8s clone-stall timeout in cloneAndGate.
+  await sleep(expect === 'cors-aborts' ? 10000 : 6000);
 
   // Probe state
   const dbg = await evalOn(ctx, 'window.__atcSquelchDebug');
@@ -191,17 +193,33 @@ async function runScenario({ pageUrl, injectMode, label }) {
   // ----- assertions -----
   const prefix = label + ': ';
   assert(panel && panel.visible, prefix + 'panel renders');
-  assert(panel?.status && panel.status !== '—', prefix + 'status text updated', `status="${panel?.status}"`);
-  assert(dbg && dbg.framesProcessed > 50, prefix + 'gate loop running', `framesProcessed=${dbg?.framesProcessed}`);
-  assert(panel?.rms && panel.rms !== '-∞ dB', prefix + 'analyser reads audio (RMS finite)', `rms="${panel?.rms}"`);
-  assert(specPainted > 100, prefix + 'spectrum canvas has activity', `nonZeroPixels=${specPainted}`);
-  assert(lvl1 !== lvl2, prefix + 'level mark moves', `${lvl1} == ${lvl2}`);
 
-  if (injectMode === 'after-site') {
+  if (expect === 'gate-active') {
+    assert(panel?.status && panel.status !== '—', prefix + 'status text updated', `status="${panel?.status}"`);
+    assert(dbg && dbg.framesProcessed > 50, prefix + 'gate loop running', `framesProcessed=${dbg?.framesProcessed}`);
+    assert(panel?.rms && panel.rms !== '-∞ dB', prefix + 'analyser reads audio (RMS finite)', `rms="${panel?.rms}"`);
+    assert(specPainted > 100, prefix + 'spectrum canvas has activity', `nonZeroPixels=${specPainted}`);
+    assert(lvl1 !== lvl2, prefix + 'level mark moves', `${lvl1} == ${lvl2}`);
+
+    if (injectMode === 'after-site') {
+      assert(dbg?.cloneFallbacks === 1, prefix + 'clone fallback engaged', `cloneFallbacks=${dbg?.cloneFallbacks}`);
+      assert((dbg?.cloneAborted ?? 0) === 0, prefix + 'clone fallback did not abort', `cloneAborted=${dbg?.cloneAborted}`);
+    } else {
+      assert(!dbg?.cloneFallbacks, prefix + 'no clone needed (race won)', `cloneFallbacks=${dbg?.cloneFallbacks}`);
+    }
+  } else if (expect === 'cors-aborts') {
+    // Clone fallback should engage AND then give up because clone can't load.
     assert(dbg?.cloneFallbacks === 1, prefix + 'clone fallback engaged', `cloneFallbacks=${dbg?.cloneFallbacks}`);
-    assert((dbg?.cloneAborted ?? 0) === 0, prefix + 'clone fallback did not abort', `cloneAborted=${dbg?.cloneAborted}`);
-  } else {
-    assert(!dbg?.cloneFallbacks, prefix + 'no clone needed (race won)', `cloneFallbacks=${dbg?.cloneFallbacks}`);
+    assert(dbg?.cloneAborted === 1, prefix + 'clone fallback aborted (CORS rejection)', `cloneAborted=${dbg?.cloneAborted}`);
+  } else if (expect === 'no-audio') {
+    // No audio element exists; userscript must not crash. Panel still renders.
+    assert(dbg && dbg.audioElementsNow === 0, prefix + 'no audio elements', `audioElementsNow=${dbg?.audioElementsNow}`);
+    assert(dbg && dbg.wrapAttempted === 0, prefix + 'no wrap attempted', `wrapAttempted=${dbg?.wrapAttempted}`);
+    assert(dbg && (dbg.framesProcessed ?? 0) === 0, prefix + 'gate loop did not start', `framesProcessed=${dbg?.framesProcessed}`);
+  } else if (expect === 'multi-audio') {
+    // Both audio elements must be wrapped.
+    assert(dbg?.wrapSucceeded === 2, prefix + 'wrapped both audio elements', `wrapSucceeded=${dbg?.wrapSucceeded}`);
+    assert(dbg && dbg.framesProcessed > 100, prefix + 'gate loop running', `framesProcessed=${dbg?.framesProcessed}`);
   }
 
   ctx.close();
@@ -231,6 +249,24 @@ async function runScenario({ pageUrl, injectMode, label }) {
     pageUrl: 'http://127.0.0.1:' + PORT_HTTP + '/race-vol50.html',
     injectMode: 'after-site',
     label: 'race-lost+vol50-post-init',
+  });
+  await runScenario({
+    pageUrl: 'http://127.0.0.1:' + PORT_HTTP + '/race-cors-blocked.html',
+    injectMode: 'after-site',
+    label: 'race-lost+cors-fail',
+    expect: 'cors-aborts',
+  });
+  await runScenario({
+    pageUrl: 'http://127.0.0.1:' + PORT_HTTP + '/no-audio.html',
+    injectMode: 'document-start',
+    label: 'no-audio-element',
+    expect: 'no-audio',
+  });
+  await runScenario({
+    pageUrl: 'http://127.0.0.1:' + PORT_HTTP + '/multi-audio.html',
+    injectMode: 'document-start',
+    label: 'multi-audio',
+    expect: 'multi-audio',
   });
 
   console.log(`\n# ${testsPassed}/${testsRun} passed`);

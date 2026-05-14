@@ -8,7 +8,11 @@ from functools import partial
 
 class CorsHandler(SimpleHTTPRequestHandler):
     def end_headers(self):
-        self.send_header('Access-Control-Allow-Origin', '*')
+        # Paths under /no-cors/ are served WITHOUT Access-Control-Allow-Origin,
+        # so the userscript's `crossOrigin="anonymous"` clone will fail to load —
+        # used by the race-lost+cors-fail smoke test to exercise giveUp().
+        if not self.path.startswith('/no-cors/'):
+            self.send_header('Access-Control-Allow-Origin', '*')
         super().end_headers()
     def log_message(self, fmt, *args):
         # quiet
