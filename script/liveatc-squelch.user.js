@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LiveATC Noise Squelch
 // @namespace    https://github.com/josangel555/liveatc-squelch
-// @version      0.9.9
+// @version      0.9.10
 // @description  Mute the hiss between transmissions on LiveATC. Self-calibrates a noise floor from the running median, opens on instantaneous RMS, closes on a peak-hold envelope (fast attack, slow release) so brief pauses inside speech don't chop the audio.
 // @author       Jos
 // @license      MIT
@@ -272,15 +272,51 @@
       if (cloneFailed) return;
       cloneFailed = true;
       if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
-      console.warn('[atc-squelch] clone fallback failed (' + why + '); restoring original volume.');
-      orig.volume = userVolume;
-      // Detach the listeners we placed on the ORIGINAL element so subsequent
-      // play/pause events don't try to drive the now-removed clone.
+      console.warn('[atc-squelch] clone fallback failed (' + why + ')');
+      // Detailed clone state for debugging future failures.
+      console.warn('[atc-squelch] clone state at failure:', {
+        networkState: clone.networkState,
+        readyState: clone.readyState,
+        errorCode: clone.error?.code,
+        errorMessage: clone.error?.message,
+        currentTime: clone.currentTime,
+        paused: clone.paused,
+        src: clone.src,
+      });
+      // Detach orig listeners so we don't drive the removed clone on next event.
       try { orig.removeEventListener('play',  sync); } catch (_) {}
       try { orig.removeEventListener('pause', sync); } catch (_) {}
       try { orig.removeEventListener('ended', onEnded); } catch (_) {}
+      // Restore passthrough so the user keeps hearing LiveATC's audio normally.
+      orig.volume = userVolume;
       try { clone.pause(); clone.remove(); } catch (_) {}
       dbg.cloneAborted = (dbg.cloneAborted || 0) + 1;
+
+      // Last-chance analysis: orig.captureStream() returns a MediaStream of
+      // the element's played-out audio. We can pipe that into our own
+      // AudioContext via createMediaStreamSource for analysis (spectrum,
+      // level, gate decisions), even though we can't insert a gain node
+      // into site's audio output. So the panel becomes a passive monitor:
+      // spectrum + level work, but the gate doesn't actually mute the
+      // audio (the user hears whatever LiveATC's chain produces).
+      // captureStream may produce silent data if the source is CORS-
+      // restricted, in which case we'll see -inf in the panel — that's
+      // strictly more useful than a frozen UI.
+      if (typeof orig.captureStream === 'function' && ownCtx) {
+        try {
+          const stream = orig.captureStream();
+          if (stream && stream.getAudioTracks().length > 0) {
+            const src2 = ownCtx.createMediaStreamSource(stream);
+            installGate(src2);
+            console.log('[atc-squelch] captureStream fallback installed — spectrum should resume (gating inactive on this feed)');
+            dbg.captureStreamFallback = true;
+          } else {
+            console.warn('[atc-squelch] captureStream returned no audio tracks');
+          }
+        } catch (e) {
+          console.warn('[atc-squelch] captureStream fallback also failed:', e.name, e.message);
+        }
+      }
     };
     // Only treat genuine media errors as fatal. The `stalled` event fires
     // during normal startup buffering — using it as a give-up trigger
