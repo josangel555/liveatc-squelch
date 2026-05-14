@@ -140,6 +140,10 @@ async function runScenario({ pageUrl, injectMode, label, expect = 'gate-active' 
     // race-lost case: page already ran createMediaElementSource. Now we inject.
     // Wait briefly for site script to finish setup.
     await sleep(500);
+    // Pre-set the auto-reload flag so the userscript falls through to clone
+    // fallback rather than reloading the page (which would drop our injection
+    // since we use Runtime.evaluate, not addScriptToEvaluateOnNewDocument).
+    await evalOn(ctx, `sessionStorage.setItem('atc_squelch_race_retry', '1'); 1`);
     await evalOn(ctx, '(() => { ' + readFileSync(USERSCRIPT, 'utf8') + ' })()');
   }
 

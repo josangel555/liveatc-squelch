@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LiveATC Noise Squelch
 // @namespace    https://github.com/josangel555/liveatc-squelch
-// @version      0.9.10
+// @version      0.9.11
 // @description  Mute the hiss between transmissions on LiveATC. Self-calibrates a noise floor from the running median, opens on instantaneous RMS, closes on a peak-hold envelope (fast attack, slow release) so brief pauses inside speech don't chop the audio.
 // @author       Jos
 // @license      MIT
@@ -170,13 +170,27 @@
           // MediaElementSourceNode" — the page called createMediaElementSource
           // before our @run-at document-start patch was in place (Tampermonkey
           // timing race). Spec only allows one MES per element, so we can't
-          // attach. Fall back to cloning the element.
+          // attach.
           if (err.name === 'InvalidStateError' && (el.currentSrc || el.src)) {
+            // First time we lose the race this session: reload once to retry.
+            // Tampermonkey injection timing varies between page loads, so a
+            // single reload usually flips us into a race-won state. Use
+            // sessionStorage so we don't reload-loop if the race is somehow
+            // permanently lost (in which case fall through to the clone path).
+            const RELOAD_KEY = 'atc_squelch_race_retry';
+            const alreadyTried = sessionStorage.getItem(RELOAD_KEY);
+            if (!alreadyTried) {
+              try { sessionStorage.setItem(RELOAD_KEY, '1'); } catch (_) {}
+              console.warn('[atc-squelch] race lost — reloading once to retry');
+              location.reload();
+              return; // page is reloading; abort the scan
+            }
+            // Already retried once and still lost; fall through to clone path.
             try {
               cloneAndGate(el);
               wrappedAudioEls.add(el);
               dbg.wrapSucceeded++;
-              console.log('[atc-squelch] cloned <audio> (race lost, site held original)');
+              console.log('[atc-squelch] cloned <audio> (race lost twice; using clone fallback)');
             } catch (e2) {
               wrappedAudioEls.add(el);
               dbg.wrapFailed++;
