@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LiveATC Noise Squelch
 // @namespace    https://github.com/local/liveatc-squelch
-// @version      0.9.6
+// @version      0.9.7
 // @description  Mute the hiss between transmissions on LiveATC. Self-calibrates a noise floor from the running median, opens on instantaneous RMS, closes on a peak-hold envelope (fast attack, slow release) so brief pauses inside speech don't chop the audio.
 // @match        https://www.liveatc.net/hlisten.php*
 // @match        https://*.liveatc.net/hlisten.php*
@@ -58,6 +58,9 @@
   const gatedSources = new WeakSet();
   const wrappedAudioEls = new WeakSet();
   const liveIntervals = new Set();
+  // Listeners installed on page audio elements; cleared on pagehide so
+  // SPA-style navigations don't leak handlers.
+  const ownedListeners = [];
   let ownCtx = null;
 
   // Diagnostic counters, surfaced via window.__atcSquelchDebug
@@ -84,11 +87,22 @@
       };
     },
   });
-  // Best-effort cleanup so reloads / nav don't leak timers.
+  // Best-effort cleanup so reloads / nav don't leak timers or contexts.
   addEventListener('pagehide', () => {
     for (const id of liveIntervals) clearInterval(id);
     liveIntervals.clear();
+    for (const { el, type, fn } of ownedListeners) {
+      try { el.removeEventListener(type, fn); } catch (_) {}
+    }
+    ownedListeners.length = 0;
+    if (ownCtx && ownCtx.state !== 'closed') {
+      try { ownCtx.close(); } catch (_) {}
+    }
   });
+  const addOwnedListener = (el, type, fn) => {
+    el.addEventListener(type, fn);
+    ownedListeners.push({ el, type, fn });
+  };
 
   // For pages that never call createMediaElementSource themselves: actively
   // wrap any `<audio>` element with our own AudioContext. The spec only
@@ -155,7 +169,10 @@
   // setting its volume to 0 (which kills audio through every downstream path
   // including the site's analyser, peak meter, and speakers).
   function cloneAndGate(orig) {
-    if (!ownCtx) ownCtx = new AC();
+    if (!ownCtx) {
+      try { ownCtx = new AC(); }
+      catch (e) { throw new Error('AudioContext construction failed: ' + e.message); }
+    }
     const url = orig.currentSrc || orig.src;
     const clone = document.createElement('audio');
     clone.crossOrigin = 'anonymous'; // required for non-zero analyser data
@@ -164,45 +181,41 @@
     clone.style.display = 'none';
     document.body.appendChild(clone);
 
-    // Mirror playback state. Use 'playing' (not 'play') so we wait until the
-    // browser has buffered enough to actually emit audio.
+    // Mirror playback state.
     const sync = () => {
       if (!orig.paused) clone.play().catch(err => {
         console.warn('[atc-squelch] clone play failed (CORS?)', err);
       });
       else clone.pause();
     };
-    orig.addEventListener('play',  sync);
-    orig.addEventListener('pause', sync);
-    orig.addEventListener('ended', () => clone.pause());
+    addOwnedListener(orig, 'play',  sync);
+    addOwnedListener(orig, 'pause', sync);
+    addOwnedListener(orig, 'ended', () => clone.pause());
     if (!orig.paused) sync();
 
     let cloneFailed = false;
 
-    // Sync model: we treat the ORIGINAL element's volume/muted as the user's
-    // intended audio level (LiveATC's slider and mute button write here).
-    // The clone plays at that level; the original is held at a small leak
-    // multiple (ORIG_LEAK * userVolume) so LiveATC's own peak meter still
-    // shows activity. When the user/site changes orig.volume or orig.muted,
-    // we proportionally update the clone — making LiveATC's controls work.
+    // Sync model: the ORIGINAL element's volume/muted is the user's intent.
+    // Clone plays at that level; the original is held at ORIG_LEAK*userVolume
+    // so LiveATC's peak meter still sees activity. Race-safe guard: track
+    // exactly the value we wrote to orig.volume and treat anything else as a
+    // user/site change (using a stored value beats the previous boolean-flag
+    // approach, which lost re-entry races when volumechange queued as a task).
     const ORIG_LEAK = 0.05;
     let userVolume = (orig.volume > 0) ? orig.volume : 1;
-    let syncing = false; // re-entry guard for volumechange events we trigger ourselves
+    let lastWrittenLeak = null;
     const applyLeak = () => {
-      syncing = true;
-      orig.volume = ORIG_LEAK * userVolume;
-      syncing = false;
+      lastWrittenLeak = ORIG_LEAK * userVolume;
+      orig.volume = lastWrittenLeak;
     };
     clone.volume = userVolume;
     clone.muted = orig.muted;
     applyLeak();
 
-    orig.addEventListener('volumechange', () => {
-      if (cloneFailed || syncing) return;
-      // If volume looks like the user just changed it (i.e. not the value we
-      // last forced), interpret as new user intent and rescale.
-      const expected = ORIG_LEAK * userVolume;
-      if (Math.abs(orig.volume - expected) > 0.001) {
+    addOwnedListener(orig, 'volumechange', () => {
+      if (cloneFailed) return;
+      // If the new value isn't exactly the leak we last set, treat as user/site change.
+      if (orig.volume !== lastWrittenLeak) {
         userVolume = orig.volume;
         clone.volume = userVolume;
         applyLeak();
@@ -210,18 +223,24 @@
       clone.muted = orig.muted;
     });
 
+    let stallTimer = null;
     const giveUp = (why) => {
       if (cloneFailed) return;
       cloneFailed = true;
+      if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
       console.warn('[atc-squelch] clone fallback failed (' + why + '); restoring original volume.');
-      orig.volume = userVolume; // restore whatever the user had wanted
+      orig.volume = userVolume;
       try { clone.pause(); clone.remove(); } catch (_) {}
       dbg.cloneAborted = (dbg.cloneAborted || 0) + 1;
     };
-    clone.addEventListener('error', () => giveUp('clone error ' + (clone.error?.code || '?')));
+    addOwnedListener(clone, 'error', () => giveUp('clone error ' + (clone.error?.code || '?')));
+    // Mid-stream stall: server cut us off after some playback. Watch for it.
+    addOwnedListener(clone, 'stalled', () => giveUp('clone mid-stream stalled'));
+    // Cancel the 8s wait once we know the clone is actually playing.
+    addOwnedListener(clone, 'playing', () => { if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; } });
     // If clone hasn't started producing data within 8 s, treat it as failed.
-    setTimeout(() => {
-      if (!clone.paused && clone.currentTime === 0) giveUp('clone stalled');
+    stallTimer = setTimeout(() => {
+      if (!cloneFailed && !clone.paused && clone.currentTime === 0) giveUp('clone never started');
     }, 8000);
 
     const src = ownCtx.createMediaElementSource(clone);
@@ -233,13 +252,47 @@
 
   function startAudioScan() {
     wrapAudioElements();
-    // Re-scan periodically and on DOM changes — LiveATC may inject the
-    // `<audio>` element lazily when the user clicks Listen.
-    const mo = new MutationObserver(() => wrapAudioElements());
+    if (dbg.wrapSucceeded > 0) return; // wrapped on the first pass; nothing else needed
+
+    // Re-scan on DOM changes — LiveATC may inject the `<audio>` lazily when
+    // the user clicks Listen. Debounce so we don't run a full scan on every
+    // text-node mutation, and only re-check when an audio/iframe/element node
+    // appears (most mutations are unrelated to us).
+    let pending = false;
+    const debouncedScan = () => {
+      if (pending) return;
+      pending = true;
+      setTimeout(() => {
+        pending = false;
+        wrapAudioElements();
+        if (dbg.wrapSucceeded > 0) {
+          mo.disconnect();
+          if (id) { clearInterval(id); liveIntervals.delete(id); }
+        }
+      }, 200);
+    };
+    const mo = new MutationObserver((muts) => {
+      for (const m of muts) {
+        for (const node of m.addedNodes) {
+          if (node.nodeType !== 1) continue; // ELEMENT only
+          if (node.tagName === 'AUDIO' || node.tagName === 'IFRAME' ||
+              node.querySelector?.('audio')) {
+            debouncedScan();
+            return;
+          }
+        }
+      }
+    });
     mo.observe(document.documentElement, { childList: true, subtree: true });
-    // Also a low-frequency poll as a belt-and-braces (in case the element
-    // is moved between detached fragments before being attached).
-    const id = setInterval(wrapAudioElements, 1000);
+    // Low-frequency poll as a belt-and-braces; also stops itself on success.
+    const id = setInterval(() => {
+      wrapAudioElements();
+      if (dbg.wrapSucceeded > 0) {
+        mo.disconnect();
+        clearInterval(id);
+        liveIntervals.delete(id);
+      }
+    }, 1000);
     liveIntervals.add(id);
   }
   if (document.readyState === 'loading') {
@@ -297,12 +350,16 @@
     const { analyser, timeBuf, gate, ctx, hist } = state;
     const sortBuf = new Float32Array(HIST_CAP);
     const sample = () => {
+      // If the AC is suspended, currentTime is frozen and getFloatTimeDomainData
+      // returns the last buffer — looping that would pollute the floor history
+      // with stale RMS. Skip the whole frame.
+      if (ctx.state !== 'running') return;
       const now = ctx.currentTime;
       // Clamp dt: ctx.currentTime freezes while suspended, then resumes; a
       // huge dt would collapse the envelope and slam the gate shut mid-talk.
       let dt = state.lastFrameTime ? now - state.lastFrameTime : 1 / 60;
       state.lastFrameTime = now;
-      if (!(dt > 0)) { return; } // ctx still suspended; nothing to do
+      if (!(dt > 0)) { return; }
       if (dt > 0.2) dt = 1 / 60;
 
       analyser.getFloatTimeDomainData(timeBuf);
